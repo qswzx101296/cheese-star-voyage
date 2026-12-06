@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cheese Star Voyage</title>
+<style>
+  html,body{margin:0;padding:0;background:#070b1d;color:#e8ecff;font-family:"Segoe UI",system-ui,sans-serif}
+  #wrap{width:1280px;margin:0 auto}
+  canvas{display:block;background:#0a1030}
+  #bar{padding:8px 12px;font-size:14px;color:#aeb9e8}
+  #bar b{color:#ffd94d}
+</style>
+</head>
+<body>
+<div id="wrap">
+<canvas id="cv" width="1280" height="720"></canvas>
+<div id="bar"><b>Cheese Star Voyage</b> — Click a star system to fly there. <b>Space</b> scans a planet. At a haven: <b>F</b> fuel, <b>R</b> repair, <b>1/2/3</b> upgrades. Collect <b>7 Cheese Moons</b> in 60 days. Watch out: the Dog Patrol collects space rent!</div>
+</div>
+<script>
+"use strict";
+// Cheese Star Voyage — a complete, original space exploration game.
+// Static files only, no network. Captain Cat (pilot) and Mouse (navigator)
+// chart 12 star systems, scan planets, collect Cheese Moons, trade at havens,
+// and dodge the Dog Patrol that collects "space rent".
+
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const W = 1280, H = 720, MAPW = 880;
+
+// ---------- deterministic RNG (starfield only; the map itself is hand-built) ----------
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const rng = mulberry32(20261207);
+const stars = Array.from({length:220},()=>({x:rng()*MAPW,y:rng()*H,r:rng()*1.6+0.4,a:0.35+rng()*0.65}));
+
+// ---------- the map: 12 systems, lanes, planets ----------
+const SYS = [
+ {name:"Cheese Port",   x:110,y:600,haven:true, planets:[]},
+ {name:"Miso Belt",     x:250,y:470, planets:[["Miso Prime","cheese"],["Dustball","empty"]]},
+ {name:"Lantern Deep",  x:300,y:640, planets:[["Lantern-9","artifact"],["Gloam","fuel"]]},
+ {name:"Velvet Void",   x:170,y:300, planets:[["Velvetine","cheese"],["Hush","hazard"]]},
+ {name:"Crumb Nebula",  x:400,y:380, planets:[["Crumb Major","cheese"],["Crumb Minor","fuel"],["Pebble","empty"]]},
+ {name:"Patch Haven",   x:520,y:600,haven:true, planets:[["Patch Moon","cheese"]]},
+ {name:"Static Reef",   x:330,y:160, planets:[["Static Prime","hazard"],["Echo","artifact"]]},
+ {name:"Golden Drift",  x:560,y:330, planets:[["Golden Wheel","cheese"],["Driftwood","fuel"]]},
+ {name:"Quiet Expanse", x:700,y:560, planets:[["Quietus","artifact"],["Still","cheese"]]},
+ {name:"Ember Shoal",   x:520,y:140, planets:[["Ember-3","hazard"],["Cinder","cheese"]]},
+ {name:"Far Pantry",    x:740,y:300, planets:[["Pantry Door","fuel"],["Larder's End","artifact"]]},
+ {name:"Crown of Crumbs",x:700,y:90, planets:[["Crown Moon","cheese"],["Second Crown","cheese"],["Relic Vault","artifact"]]},
+];
+const LANES = [[0,1],[0,2],[1,3],[1,4],[2,4],[2,5],[3,6],[4,6],[4,7],[5,7],[5,8],[6,9],[7,9],[7,10],[8,10],[9,11],[10,11],[3,4]];
+const PCOL = {cheese:"#ffd94d", artifact:"#b48cff", fuel:"#5fd68b", hazard:"#ff7a6b", empty:"#8b93b8"};
+const PICON = {cheese:"🧀", artifact:"◆", fuel:"⛽", hazard:"☄", empty:"·"};
+
+function dist(a,b){const dx=SYS[a].x-SYS[b].x, dy=SYS[a].y-SYS[b].y; return Math.hypot(dx,dy)}
+function adj(i){const out=[]; for(const [a,b] of LANES){ if(a===i) out.push(b); if(b===i) out.push(a);} return out}
+function fuelCost(a,b){ return Math.max(3, Math.round(dist(a,b)/14 * (S.up.engine?0.55:1))) }
+function dayCost(a,b){ return Math.max(1, Math.round(dist(a,b)/90)) }
+function pathTo(from,to){
+  const prev={[from]:null}, q=[from];
+  while(q.length){ const cur=q.shift(); if(cur===to) break;
+    for(const n of adj(cur)) if(!(n in prev)){ prev[n]=cur; q.push(n);} }
+  if(!(to in prev)) return null;
+  const p=[]; let c=to; while(c!==null){ p.unshift(c); c=prev[c]; } return p;
+}
+
+// ---------- game state ----------
+const GOAL = 7, DAY_LIMIT = 60;
+let S;
+function newGame(){
+  S = {
+    screen:"title", sys:0, day:1, fuel:60, cheese:4, hull:100,
+    moons:0, artifacts:0, scanned:{}, selPlanet:0,
+    up:{engine:false, scanner:false, shield:false},
+    patrol:10, patrolClock:0, anim:null, queue:[], rent:null, endReason:"",
+    log:[]
+  };
+  log("Day 1 — Cheese Port. Mouse unrolls the star chart. \"Seven Cheese Moons, Captain. Sixty days. Try not to scratch the ship.\"");
+  log("Tip: click a system to fly. Lanes cost fuel and days. Scan planets with Space.");
+}
+function log(t){ S.log.push(t); if(S.log.length>60) S.log.shift(); }
+function score(){ return S.moons*100 + S.artifacts*40 + S.cheese*5 + Math.max(0,S.hull) + Math.max(0,S.fuel); }
+function planetsHere(){ return SYS[S.sys].planets.map((p,i)=>({name:p[0], type:p[1], i, key:S.sys+":"+i, done:!!S.scanned[S.sys+":"+i]})); }
+
+// ---------- actions ----------
+function tryTravel(to){
+  if(S.screen!=="play" || S.anim || S.rent || to===S.sys) return;
+  const p = pathTo(S.sys,to); if(!p || p.length<2) return;
+  S.queue = p.slice(1); nextLeg();
+}
+function nextLeg(){
+  if(!S.queue.length){ arrive(); return; }
+  const to = S.queue[0], fc = fuelCost(S.sys,to), dc = dayCost(S.sys,to);
+  if(S.fuel < fc){ S.queue=[]; log(`Not enough fuel for the lane to ${SYS[to].name} (needs ${fc}). Find fuel or a haven.`); checkStranded(); return; }
+  S.anim = {from:S.sys, to, t:0, fc, dc};
+}
+function arrive(){
+  const here = SYS[S.sys];
+  log(`Day ${S.day} — arrived at ${here.name}.` + (here.haven ? " A haven: refuel, repair, upgrade." : ""));
+  S.selPlanet = 0;
+  if(S.patrol===S.sys) rentEvent();
+  checkEnd();
+}
+function rentEvent(){
+  S.rent = true;
+  log("🐶 The Dog Patrol docks alongside! \"Space rent, Captain. Three cheese, or we tow the ship.\"");
+}
+function settleRent(how){
+  if(!S.rent) return;
+  if(how==="pay"){
+    if(S.cheese>=3){ S.cheese-=3; log("Paid 3 cheese in space rent. The dog stamps a receipt and leaves."); S.rent=false; }
+    else log("Not enough cheese to pay the rent!");
+  } else if(how==="run"){
+    if(S.fuel>=4){ S.fuel-=4; const ns=adj(S.sys); const to=ns[Math.floor(rng()*ns.length)];
+      log(`Burned 4 fuel and slipped away to ${SYS[to].name}!`); S.rent=false; S.sys=to; S.day+=1; patrolTick(); arrive(); return; }
+    else log("Not enough fuel to run!");
+  } else if(how==="resist"){
+    S.hull-=15; log("You refused. The patrol bumps your hull (−15) and takes the hint."); S.rent=false;
+  }
+  if(!S.rent){ movePatrolAway(); checkEnd(); }
+}
+function movePatrolAway(){ const ns=adj(S.patrol); S.patrol = ns[Math.floor(rng()*ns.length)]; }
+function patrolTick(){
+  S.patrolClock++;
+  if(S.patrolClock>=5){
+    S.patrolClock=0;
+    const p = pathTo(S.patrol, S.sys);
+    if(p && p.length>1){ S.patrol=p[1]; log(`🐶 Patrol sighted near ${SYS[S.patrol].name}.`); }
+    if(S.patrol===S.sys && !S.rent) rentEvent();
+  }
+}
+function scanPlanet(idx){
+  if(S.screen!=="play" || S.anim || S.rent) return;
+  const ps = planetsHere(); const pl = ps[idx]; if(!pl) return;
+  if(pl.done){ log(`${pl.name} is already charted.`); return; }
+  if(S.day>=DAY_LIMIT){ checkEnd(); return; }
+  S.scanned[pl.key]=true; S.day+=1;
+  if(pl.type==="cheese"){ S.moons++; S.cheese+=2;
+    log(`🧀 ${pl.name} is a Cheese Moon! Moon ${S.moons} of ${GOAL} collected (+2 cheese for the pantry).`); }
+  else if(pl.type==="artifact"){ S.artifacts++;
+    log(`◆ ${pl.name} hides a star relic. Mouse logs it with great ceremony (+40 score).`); }
+  else if(pl.type==="fuel"){ S.fuel+=25;
+    log(`⛽ ${pl.name} holds a fuel cache. Tanks topped up (+25 fuel).`); }
+  else if(pl.type==="hazard"){
+    if(S.up.shield) log(`☄ Asteroid swarm around ${pl.name} — the shield hums and holds. No damage.`);
+    else { S.hull-=15; log(`☄ Asteroid swarm around ${pl.name}! Hull −15. Mouse: \"I said chart first, fly second.\"`); } }
+  else log(`${pl.name} is a quiet rock. Nothing but excellent silence.`);
+  patrolTick(); checkEnd();
+}
+function buy(what){
+  if(S.screen!=="play" || S.anim || S.rent || !SYS[S.sys].haven) return;
+  if(what==="fuel"){ if(S.cheese>=1){ S.cheese-=1; S.fuel+=8; log("Bought fuel: −1 cheese, +8 fuel."); } else log("No cheese to trade for fuel."); }
+  if(what==="repair"){ if(S.cheese>=1 && S.hull<100){ S.cheese-=1; S.hull=Math.min(100,S.hull+10); log("Patched the hull: −1 cheese, +10 hull."); } else log(S.hull>=100?"Hull is already perfect.":"No cheese for repairs."); }
+  if(what==="engine"){ if(!S.up.engine && S.cheese>=6){ S.cheese-=6; S.up.engine=true; log("Engine tuned! Lane fuel costs nearly halved."); } else if(S.up.engine) log("Engine already tuned."); else log("Engine tuning costs 6 cheese."); }
+  if(what==="scanner"){ if(!S.up.scanner && S.cheese>=5){ S.cheese-=5; S.up.scanner=true; log("Scanner fitted! Planet types now show on the chart."); } else if(S.up.scanner) log("Scanner already fitted."); else log("Scanner costs 5 cheese."); }
+  if(what==="shield"){ if(!S.up.shield && S.cheese>=7){ S.cheese-=7; S.up.shield=true; log("Shield fitted! Asteroid swarms can't hurt you."); } else if(S.up.shield) log("Shield already fitted."); else log("Shield costs 7 cheese."); }
+}
+function checkStranded(){
+  if(S.screen!=="play") return;
+  const canMove = adj(S.sys).some(n=>S.fuel>=fuelCost(S.sys,n));
+  const canRefuel = SYS[S.sys].haven && S.cheese>=1;
+  const fuelHere = planetsHere().some(p=>!p.done && p.type==="fuel");
+  if(!canMove && !canRefuel && !fuelHere) endGame("stranded");
+}
+function checkEnd(){
+  if(S.screen!=="play") return;
+  if(S.moons>=GOAL) return endGame("win");
+  if(S.hull<=0) return endGame("wreck");
+  if(S.day>DAY_LIMIT) return endGame("time");
+  checkStranded();
+}
+function endGame(reason){
+  S.screen="end"; S.endReason=reason; S.anim=null; S.queue=[];
+  if(reason==="win") log(`🏆 Seven Cheese Moons! The pantry is full, the chart is famous, and the Dog Patrol sends a grudging postcard. Final score ${score()}.`);
+  if(reason==="stranded") log(`Out of fuel at ${SYS[S.sys].name}. Mouse brews tea from emergency cheese and waits for a passing freighter. Final score ${score()}.`);
+  if(reason==="wreck") log(`The hull gives up near ${SYS[S.sys].name}. The escape pod smells faintly of cheese. Final score ${score()}.`);
+  if(reason==="time") log(`Day 60. The voyage ends with ${S.moons} Cheese Moons charted. Final score ${score()}.`);
+}
+
+// ---------- input ----------
+cv.addEventListener('click', e=>{
+  const r = cv.getBoundingClientRect();
+  const x = (e.clientX-r.left) * (W/r.width), y = (e.clientY-r.top) * (H/r.height);
+  if(S.screen==="title"){ S.screen="play"; return; }
+  if(S.screen==="end"){ newGame(); S.screen="play"; return; }
+  if(S.rent){
+    if(hit(x,y,905,470,110,36)) settleRent("pay");
+    else if(hit(x,y,1025,470,110,36)) settleRent("run");
+    else if(hit(x,y,1145,470,110,36)) settleRent("resist");
+    return;
+  }
+  // map: system click
+  for(let i=0;i<SYS.length;i++){
+    const s=SYS[i]; if(Math.hypot(x-s.x,y-s.y)<26){ tryTravel(i); return; }
+  }
+  // right panel buttons
+  if(hit(x,y,905,300,170,34)) scanPlanet(S.selPlanet);
+  if(SYS[S.sys].haven){
+    if(hit(x,y,905,344,170,34)) buy("fuel");
+    if(hit(x,y,1085,344,170,34)) buy("repair");
+    if(hit(x,y,905,388,110,34)) buy("engine");
+    if(hit(x,y,1025,388,110,34)) buy("scanner");
+    if(hit(x,y,1145,388,110,34)) buy("shield");
+  }
+  // planet rows
+  const ps = planetsHere();
+  ps.forEach((p,i)=>{ if(hit(x,y,905,205+i*28,350,24)){ S.selPlanet=i; if(!p.done) scanPlanet(i); } });
+});
+function hit(x,y,bx,by,bw,bh){ return x>=bx && x<=bx+bw && y>=by && y<=by+bh; }
+window.addEventListener('keydown', e=>{
+  if(S.screen==="title" && (e.key==="Enter"||e.key===" ")){ S.screen="play"; return; }
+  if(S.screen==="end" && e.key==="Enter"){ newGame(); S.screen="play"; return; }
+  if(S.screen!=="play") return;
+  if(e.key===" "){ e.preventDefault(); scanPlanet(S.selPlanet); }
+  if(e.key==="ArrowDown"){ const n=planetsHere().length; if(n) S.selPlanet=(S.selPlanet+1)%n; }
+  if(e.key==="ArrowUp"){ const n=planetsHere().length; if(n) S.selPlanet=(S.selPlanet-1+n)%n; }
+  if(e.key==="f"||e.key==="F") buy("fuel");
+  if(e.key==="r"||e.key==="R") buy("repair");
+  if(e.key==="1") buy("engine");
+  if(e.key==="2") buy("scanner");
+  if(e.key==="3") buy("shield");
+});
+
+// ---------- drawing ----------
+function rr(x,y,w,h,r){ ctx.beginPath(); ctx.roundRect(x,y,w,h,r); }
+function drawShip(x,y,ang){
+  ctx.save(); ctx.translate(x,y); ctx.rotate(ang);
+  ctx.fillStyle="#ffd94d"; ctx.beginPath(); ctx.moveTo(16,0); ctx.lineTo(-10,8); ctx.lineTo(-6,0); ctx.lineTo(-10,-8); ctx.closePath(); ctx.fill();
+  ctx.fillStyle="#ff9f43"; ctx.beginPath(); ctx.moveTo(-6,-5); ctx.lineTo(-11,-11); ctx.lineTo(-13,-4); ctx.closePath(); ctx.fill(); // cat ear
+  ctx.beginPath(); ctx.moveTo(-6,5); ctx.lineTo(-11,11); ctx.lineTo(-13,4); ctx.closePath(); ctx.fill();
+  ctx.fillStyle="#7fd4ff"; ctx.beginPath(); ctx.arc(3,0,4,0,7); ctx.fill();
+  ctx.restore();
+}
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  // starfield
+  for(const st of stars){ ctx.globalAlpha=st.a; ctx.fillStyle="#cdd7ff"; ctx.beginPath(); ctx.arc(st.x,st.y,st.r,0,7); ctx.fill(); }
+  ctx.globalAlpha=1;
+  // lanes
+  ctx.strokeStyle="#33407a"; ctx.lineWidth=2;
+  for(const [a,b] of LANES){ ctx.beginPath(); ctx.moveTo(SYS[a].x,SYS[a].y); ctx.lineTo(SYS[b].x,SYS[b].y); ctx.stroke(); }
+  // reachable highlight
+  if(S.screen==="play" && !S.anim){
+    ctx.strokeStyle="#ffd94d"; ctx.lineWidth=2; ctx.setLineDash([5,5]);
+    for(const n of adj(S.sys)){ ctx.beginPath(); ctx.moveTo(SYS[S.sys].x,SYS[S.sys].y); ctx.lineTo(SYS[n].x,SYS[n].y); ctx.stroke(); }
+    ctx.setLineDash([]);
+  }
+  // systems & planets
+  SYS.forEach((s,i)=>{
+    const here = i===S.sys;
+    ctx.fillStyle = s.haven? "#5fd68b" : "#e8ecff";
+    ctx.beginPath(); ctx.arc(s.x,s.y,here?9:6,0,7); ctx.fill();
+    if(here){ ctx.strokeStyle="#ffd94d"; ctx.lineWidth=2; ctx.beginPath(); ctx.arc(s.x,s.y,14,0,7); ctx.stroke(); }
+    ctx.fillStyle="#aeb9e8"; ctx.font="12px sans-serif"; ctx.textAlign="center";
+    ctx.fillText(s.name, s.x, s.y-16);
+    s.planets.forEach((p,j)=>{
+      const done = !!S.scanned[i+":"+j];
+      const ang = j*2.2 + i, px = s.x+Math.cos(ang)*22, py = s.y+Math.sin(ang)*22;
+      ctx.fillStyle = done? PCOL[p[1]] : "#5a648f";
+      ctx.beginPath(); ctx.arc(px,py,5,0,7); ctx.fill();
+      if(done || S.up.scanner){ ctx.font="11px sans-serif"; ctx.fillText(PICON[p[1]], px, py-8); }
+    });
+    if(S.patrol===i){ ctx.font="16px sans-serif"; ctx.fillText("🐶", s.x+16, s.y+18); }
+  });
+  // ship
+  let sx=SYS[S.sys].x, sy=SYS[S.sys].y, ang=-Math.PI/2;
+  if(S.anim){
+    const a=SYS[S.anim.from], b=SYS[S.anim.to], t=S.anim.t;
+    sx=a.x+(b.x-a.x)*t; sy=a.y+(b.y-a.y)*t; ang=Math.atan2(b.y-a.y,b.x-a.x);
+  }
+  drawShip(sx,sy-18,ang);
+  drawPanel();
+  if(S.screen==="title") drawTitle();
+  if(S.screen==="end") drawEnd();
+  if(S.rent) drawRent();
+}
+function bar(x,y,w,v,max,col,label){
+  ctx.fillStyle="#1a2350"; rr(x,y,w,14,4); ctx.fill();
+  ctx.fillStyle=col; rr(x,y,Math.max(0,Math.min(w,w*v/max)),14,4); ctx.fill();
+  ctx.fillStyle="#e8ecff"; ctx.font="12px sans-serif"; ctx.textAlign="left";
+  ctx.fillText(label, x, y-4);
+}
+function btn(x,y,w,h,label,enabled=true){
+  ctx.fillStyle = enabled? "#2b3a8f" : "#1a2350"; rr(x,y,w,h,6); ctx.fill();
+  ctx.strokeStyle="#ffd94d"; ctx.lineWidth=1; rr(x,y,w,h,6); ctx.stroke();
+  ctx.fillStyle = enabled? "#e8ecff":"#778"; ctx.font="13px sans-serif"; ctx.textAlign="center";
+  ctx.fillText(label, x+w/2, y+h/2+5);
+}
+function drawPanel(){
+  ctx.fillStyle="#0d1433"; ctx.fillRect(MAPW,0,W-MAPW,H);
+  ctx.strokeStyle="#33407a"; ctx.strokeRect(MAPW+0.5,0.5,W-MAPW-1,H-1);
+  ctx.textAlign="left";
+  ctx.fillStyle="#ffd94d"; ctx.font="bold 20px sans-serif";
+  ctx.fillText("🧀 Cheese Star Voyage", 905, 34);
+  ctx.fillStyle="#e8ecff"; ctx.font="14px sans-serif";
+  ctx.fillText(`Day ${Math.min(S.day,DAY_LIMIT)} / ${DAY_LIMIT}    Score ${score()}`, 905, 58);
+  ctx.fillText(`At: ${SYS[S.sys].name}${SYS[S.sys].haven?" (haven)":""}`, 905, 78);
+  bar(905,100,350,S.fuel,100,"#5fd68b",`Fuel ${S.fuel}`);
+  bar(905,128,350,S.hull,100,"#7fd4ff",`Hull ${S.hull}`);
+  ctx.fillStyle="#e8ecff"; ctx.font="14px sans-serif";
+  ctx.fillText(`Cheese 🧀 ${S.cheese}    Moons ${S.moons}/${GOAL}    Relics ${S.artifacts}`, 905, 168);
+  const ups = [S.up.engine?"Engine":null, S.up.scanner?"Scanner":null, S.up.shield?"Shield":null].filter(Boolean).join(" · ") || "none";
+  ctx.fillStyle="#aeb9e8"; ctx.font="12px sans-serif";
+  ctx.fillText("Upgrades: "+ups, 905, 186);
+  // planets here
+  ctx.fillStyle="#ffd94d"; ctx.font="bold 14px sans-serif";
+  ctx.fillText("Planets here — click or ↑↓ + Space to scan", 905, 200);
+  const ps = planetsHere();
+  if(!ps.length){ ctx.fillStyle="#aeb9e8"; ctx.font="13px sans-serif"; ctx.fillText("No planets. Trade, refuel, fly on.", 905, 226); }
+  ps.forEach((p,i)=>{
+    const y=205+i*28;
+    ctx.fillStyle = i===S.selPlanet? "#2b3a8f":"#141c45"; rr(905,y,350,24,5); ctx.fill();
+    ctx.fillStyle="#e8ecff"; ctx.font="13px sans-serif"; ctx.textAlign="left";
+    const tag = p.done? PICON[p.type]+" "+p.type : (S.up.scanner? PICON[p.type]+" "+p.type : "? unscanned");
+    ctx.fillText(`${p.name} — ${tag}`, 915, y+16);
+  });
+  btn(905,300,170,34,"🔭 Scan (Space)", ps.length>0);
+  if(SYS[S.sys].haven){
+    btn(905,344,170,34,"⛽ Fuel 1🧀→8 (F)");
+    btn(1085,344,170,34,"🔧 Repair 1🧀→10 (R)");
+    btn(905,388,110,34,"Engine 6🧀 (1)", !S.up.engine);
+    btn(1025,388,110,34,"Scanner 5🧀 (2)", !S.up.scanner);
+    btn(1145,388,110,34,"Shield 7🧀 (3)", !S.up.shield);
+  }
+  // log
+  ctx.fillStyle="#ffd94d"; ctx.font="bold 14px sans-serif"; ctx.textAlign="left";
+  ctx.fillText("Ship's log", 905, 452);
+  ctx.fillStyle="#cdd7ff"; ctx.font="12.5px sans-serif";
+  const lines=[];
+  for(const entry of S.log.slice(-9)){
+    // simple wrap at ~52 chars
+    let t=entry; while(t.length>52){ let cut=t.lastIndexOf(" ",52); if(cut<20) cut=52; lines.push(t.slice(0,cut)); t=t.slice(cut+1);} lines.push(t);
+  }
+  lines.slice(-16).forEach((l,i)=> ctx.fillText(l, 905, 472+i*15));
+}
+function drawTitle(){
+  ctx.fillStyle="rgba(5,8,25,0.82)"; ctx.fillRect(0,0,MAPW,H);
+  ctx.textAlign="center";
+  ctx.fillStyle="#ffd94d"; ctx.font="bold 44px sans-serif";
+  ctx.fillText("🧀 Cheese Star Voyage", MAPW/2, 200);
+  ctx.fillStyle="#e8ecff"; ctx.font="17px sans-serif";
+  const lines=[
+    "Captain Cat and Mouse the navigator set sail among 12 star systems.",
+    "Scan planets, collect 7 Cheese Moons, trade at havens —",
+    "and dodge the Dog Patrol, which collects space rent.",
+    "",
+    "Click a system to fly (lanes cost fuel + days).",
+    "Space scans a planet. Havens sell fuel, repairs and upgrades.",
+    "You have 60 days. Good hunting, Captain.",
+    "",
+    "— Click or press Enter to launch —"
+  ];
+  lines.forEach((l,i)=> ctx.fillText(l, MAPW/2, 260+i*26));
+}
+function drawEnd(){
+  ctx.fillStyle="rgba(5,8,25,0.82)"; ctx.fillRect(0,0,MAPW,H);
+  ctx.textAlign="center";
+  const t = {win:"🏆 Voyage Complete!", stranded:"⛽ Stranded", wreck:"💥 Ship Wrecked", time:"🌙 Sixty Days Done"}[S.endReason];
+  ctx.fillStyle="#ffd94d"; ctx.font="bold 40px sans-serif"; ctx.fillText(t, MAPW/2, 240);
+  ctx.fillStyle="#e8ecff"; ctx.font="18px sans-serif";
+  ctx.fillText(`Cheese Moons ${S.moons}/${GOAL} · Relics ${S.artifacts} · Cheese ${S.cheese}`, MAPW/2, 300);
+  ctx.fillText(`Hull ${Math.max(0,S.hull)} · Fuel ${Math.max(0,S.fuel)} · Days ${Math.min(S.day,DAY_LIMIT)}`, MAPW/2, 330);
+  ctx.fillStyle="#ffd94d"; ctx.font="bold 26px sans-serif";
+  ctx.fillText(`Final score ${score()}`, MAPW/2, 380);
+  ctx.fillStyle="#e8ecff"; ctx.font="15px sans-serif";
+  ctx.fillText("Click or press Enter to sail again.", MAPW/2, 430);
+}
+function drawRent(){
+  ctx.fillStyle="rgba(5,8,25,0.75)"; ctx.fillRect(MAPW,430,W-MAPW,110);
+  ctx.fillStyle="#ffd94d"; ctx.font="bold 15px sans-serif"; ctx.textAlign="left";
+  ctx.fillText("🐶 Dog Patrol: space rent due!", 905, 458);
+  btn(905,470,110,36,"Pay 3🧀", S.cheese>=3);
+  btn(1025,470,110,36,"Run −4⛽", S.fuel>=4);
+  btn(1145,470,110,36,"Refuse −15 hull", true);
+}
+
+// ---------- main loop ----------
+let last=0;
+function frame(ts){
+  const dt = Math.min(0.05,(ts-last)/1000||0); last=ts;
+  if(S.anim){
+    S.anim.t += dt/0.8;
+    if(S.anim.t>=1){
+      const a=S.anim; S.anim=null; S.fuel-=a.fc; S.day+=a.dc; S.sys=a.to; S.queue.shift();
+      log(`Flew to ${SYS[a.to].name} (−${a.fc} fuel, +${a.dc} day${a.dc>1?"s":""}).`);
+      patrolTick();
+      if(S.queue.length) nextLeg(); else arrive();
+    }
+  }
+  draw();
+  requestAnimationFrame(frame);
+}
+
+// ---------- demo presets for screenshots (?demo=title|map|win) ----------
+newGame();
+const demo = new URLSearchParams(location.search).get("demo");
+if(demo==="map" || demo==="win"){
+  S.screen="play"; S.sys=4; S.day=23; S.fuel=41; S.cheese=6; S.hull=85; S.moons=3; S.artifacts=1;
+  S.scanned={"1:0":true,"1:1":true,"2:0":true,"3:0":true,"3:1":true,"4:1":true};
+  S.patrol=9;
+  log("Day 21 — 🧀 Velvetine is a Cheese Moon! Moon 3 of 7 collected (+2 cheese for the pantry).");
+  log("Day 22 — Flew to Crumb Nebula (−9 fuel, +2 days).");
+  log("Day 23 — ⛽ Crumb Minor holds a fuel cache. Tanks topped up (+25 fuel).");
+  log("🐶 Patrol sighted near Ember Shoal.");
+  if(demo==="win"){
+    S.moons=7; S.artifacts=3; S.cheese=9; S.fuel=22; S.hull=70; S.day=47; S.sys=11;
+    S.scanned["11:0"]=true; S.scanned["11:1"]=true; S.scanned["7:0"]=true; S.scanned["9:1"]=true; S.scanned["8:1"]=true;
+    log("Day 47 — 🧀 Second Crown is a Cheese Moon! Moon 7 of 7 collected (+2 cheese for the pantry).");
+    endGame("win");
+  }
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
