@@ -59,6 +59,9 @@ damage. Route-planning becomes rent-dodging.
 - Mouse: click systems to fly, click planets to scan, click buttons.
 - Keyboard: Space = scan, ↑/↓ = choose planet, F = fuel,
   R = repair, 1/2/3 = Engine/Scanner/Shield, Enter = launch/restart.
+- At rent time: 4 = pay 3 cheese, 5 = run (−4 fuel), 6 = refuse
+  (−15 hull). The panel always counts how many lanes the Dog Patrol
+  is from your ship, and turns red when rent is one move away.
 
 ## Files
 
