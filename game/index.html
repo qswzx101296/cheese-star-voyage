@@ -14,7 +14,7 @@
 <body>
 <div id="wrap">
 <canvas id="cv" width="1280" height="720"></canvas>
-<div id="bar"><b>Cheese Star Voyage</b> — Click a star system to fly there. <b>Space</b> scans a planet. At a haven: <b>F</b> fuel, <b>R</b> repair, <b>1/2/3</b> upgrades. Collect <b>7 Cheese Moons</b> in 60 days. Watch out: the Dog Patrol collects space rent!</div>
+<div id="bar"><b>Cheese Star Voyage</b> — Click a star system to fly there. <b>Space</b> scans a planet. At a haven: <b>F</b> fuel, <b>R</b> repair, <b>1/2/3</b> upgrades. Collect <b>7 Cheese Moons</b> in 60 days. The panel counts the Dog Patrol's lanes — at rent time, <b>4</b> pays, <b>5</b> runs, <b>6</b> refuses!</div>
 </div>
 <script>
 "use strict";
@@ -192,17 +192,17 @@ cv.addEventListener('click', e=>{
     const s=SYS[i]; if(Math.hypot(x-s.x,y-s.y)<26){ tryTravel(i); return; }
   }
   // right panel buttons
-  if(hit(x,y,905,300,170,34)) scanPlanet(S.selPlanet);
+  if(hit(x,y,905,312,170,34)) scanPlanet(S.selPlanet);
   if(SYS[S.sys].haven){
-    if(hit(x,y,905,344,170,34)) buy("fuel");
-    if(hit(x,y,1085,344,170,34)) buy("repair");
-    if(hit(x,y,905,388,110,34)) buy("engine");
-    if(hit(x,y,1025,388,110,34)) buy("scanner");
-    if(hit(x,y,1145,388,110,34)) buy("shield");
+    if(hit(x,y,905,356,170,34)) buy("fuel");
+    if(hit(x,y,1085,356,170,34)) buy("repair");
+    if(hit(x,y,905,400,110,34)) buy("engine");
+    if(hit(x,y,1025,400,110,34)) buy("scanner");
+    if(hit(x,y,1145,400,110,34)) buy("shield");
   }
   // planet rows
   const ps = planetsHere();
-  ps.forEach((p,i)=>{ if(hit(x,y,905,205+i*28,350,24)){ S.selPlanet=i; if(!p.done) scanPlanet(i); } });
+  ps.forEach((p,i)=>{ if(hit(x,y,905,223+i*28,350,24)){ S.selPlanet=i; if(!p.done) scanPlanet(i); } });
 });
 function hit(x,y,bx,by,bw,bh){ return x>=bx && x<=bx+bw && y>=by && y<=by+bh; }
 window.addEventListener('keydown', e=>{
@@ -217,6 +217,12 @@ window.addEventListener('keydown', e=>{
   if(e.key==="1") buy("engine");
   if(e.key==="2") buy("scanner");
   if(e.key==="3") buy("shield");
+  // rent shortcuts, so a rent call never needs the mouse
+  if(S.rent){
+    if(e.key==="4") settleRent("pay");
+    if(e.key==="5") settleRent("run");
+    if(e.key==="6") settleRent("resist");
+  }
 });
 
 // ---------- drawing ----------
@@ -300,25 +306,32 @@ function drawPanel(){
   const ups = [S.up.engine?"Engine":null, S.up.scanner?"Scanner":null, S.up.shield?"Shield":null].filter(Boolean).join(" · ") || "none";
   ctx.fillStyle="#aeb9e8"; ctx.font="12px sans-serif";
   ctx.fillText("Upgrades: "+ups, 905, 186);
+  // patrol distance: readable rent warning (lanes between the patrol and you)
+  const patrolPath = pathTo(S.patrol, S.sys);
+  const patrolLanes = patrolPath ? patrolPath.length-1 : 99;
+  ctx.fillStyle = patrolLanes<=1 ? "#ff7a6b" : (patrolLanes===2 ? "#ffd94d" : "#aeb9e8");
+  ctx.font = patrolLanes<=1 ? "bold 12.5px sans-serif" : "12px sans-serif";
+  ctx.fillText(patrolLanes===0 ? "🐶 Patrol is HERE — rent time!" :
+    `🐶 Patrol: ${patrolLanes} lane${patrolLanes>1?"s":""} away (near ${SYS[S.patrol].name})${patrolLanes<=1?" — rent next move!":""}`, 905, 202);
   // planets here
   ctx.fillStyle="#ffd94d"; ctx.font="bold 14px sans-serif";
-  ctx.fillText("Planets here — click or ↑↓ + Space to scan", 905, 200);
+  ctx.fillText("Planets here — click or ↑↓ + Space to scan", 905, 220);
   const ps = planetsHere();
-  if(!ps.length){ ctx.fillStyle="#aeb9e8"; ctx.font="13px sans-serif"; ctx.fillText("No planets. Trade, refuel, fly on.", 905, 226); }
+  if(!ps.length){ ctx.fillStyle="#aeb9e8"; ctx.font="13px sans-serif"; ctx.fillText("No planets. Trade, refuel, fly on.", 905, 244); }
   ps.forEach((p,i)=>{
-    const y=205+i*28;
+    const y=223+i*28;
     ctx.fillStyle = i===S.selPlanet? "#2b3a8f":"#141c45"; rr(905,y,350,24,5); ctx.fill();
     ctx.fillStyle="#e8ecff"; ctx.font="13px sans-serif"; ctx.textAlign="left";
     const tag = p.done? PICON[p.type]+" "+p.type : (S.up.scanner? PICON[p.type]+" "+p.type : "? unscanned");
     ctx.fillText(`${p.name} — ${tag}`, 915, y+16);
   });
-  btn(905,300,170,34,"🔭 Scan (Space)", ps.length>0);
+  btn(905,312,170,34,"🔭 Scan (Space)", ps.length>0);
   if(SYS[S.sys].haven){
-    btn(905,344,170,34,"⛽ Fuel 1🧀→8 (F)");
-    btn(1085,344,170,34,"🔧 Repair 1🧀→10 (R)");
-    btn(905,388,110,34,"Engine 6🧀 (1)", !S.up.engine);
-    btn(1025,388,110,34,"Scanner 5🧀 (2)", !S.up.scanner);
-    btn(1145,388,110,34,"Shield 7🧀 (3)", !S.up.shield);
+    btn(905,356,170,34,"⛽ Fuel 1🧀→8 (F)");
+    btn(1085,356,170,34,"🔧 Repair 1🧀→10 (R)");
+    btn(905,400,110,34,"Engine 6🧀 (1)", !S.up.engine);
+    btn(1025,400,110,34,"Scanner 5🧀 (2)", !S.up.scanner);
+    btn(1145,400,110,34,"Shield 7🧀 (3)", !S.up.shield);
   }
   // log
   ctx.fillStyle="#ffd94d"; ctx.font="bold 14px sans-serif"; ctx.textAlign="left";
@@ -367,9 +380,9 @@ function drawRent(){
   ctx.fillStyle="rgba(5,8,25,0.75)"; ctx.fillRect(MAPW,430,W-MAPW,110);
   ctx.fillStyle="#ffd94d"; ctx.font="bold 15px sans-serif"; ctx.textAlign="left";
   ctx.fillText("🐶 Dog Patrol: space rent due!", 905, 458);
-  btn(905,470,110,36,"Pay 3🧀", S.cheese>=3);
-  btn(1025,470,110,36,"Run −4⛽", S.fuel>=4);
-  btn(1145,470,110,36,"Refuse −15 hull", true);
+  btn(905,470,110,36,"Pay 3🧀 (4)", S.cheese>=3);
+  btn(1025,470,110,36,"Run −4⛽ (5)", S.fuel>=4);
+  btn(1145,470,110,36,"Refuse −15 (6)", true);
 }
 
 // ---------- main loop ----------
